@@ -16,6 +16,7 @@ constexpr int quorumMinimo = 3;
 
 // Máximo de trechos (caronas) em uma reserva de itinerário
 constexpr size_t maximoTrechosPorReserva = 5;
+constexpr long long bonusCadastroTokens = 200;
 
 // ---- TEMPO E REGRAS DE CANCELAMENTO ----
 // Estes valores são as regras ACORDADAS PELO CONSÓRCIO e fazem parte da validação do ledger: todos os nós
@@ -90,7 +91,7 @@ struct Carona {
     long long chegada = 0;
     long long saida = 0;       // Instante da partida em segundos Unix; o ledger confere que bate com 'partida'
     bool canceladaTardiamente = false;   // o motorista cancelou com menos de 2h de antecedência
-    string estado = "ABERTA";  // ABERTA | CONCLUIDA | CANCELADA
+    string estado = "ABERTA";  // ABERTA | AGUARDANDO_CONFIRMACOES | CONCLUIDA | CANCELADA
 };
 
 // Vaga reservada por um passageiro. Os tokens ficam guardados aqui até a carona acabar.
@@ -102,7 +103,18 @@ struct Reserva {
     long long valor = 0;       // Tokens guardados (preço da carona no momento da reserva)
     long long retido = 0;      // Parte que ficou com o motorista porque o passageiro cancelou perto da saída
     bool tardio = false;       // O passageiro cancelou com menos de 2h de antecedência
-    string estado = "ATIVA";   // ATIVA | CANCELADA | CONCLUIDA
+    string estado = "ATIVA";   // ATIVA | AGUARDANDO_CONFIRMACAO | CANCELADA | CONCLUIDA
+};
+
+// Avaliação feita por um dos participantes de uma reserva concluída.
+struct Avaliacao {
+    string reserva;
+    string carona;
+    string avaliador;
+    string avaliado;
+    int nota = 0;              // 1 a 5 estrelas
+    string comentario;
+    long long timestamp = 0;   // timestamp do bloco que registrou a avaliação
 };
 
 // Tokens por conta
@@ -116,6 +128,8 @@ struct Estado : SaldosPorConta {
     map<string, Reserva> reservas;
     map<string, string> chaves;                // conta -> chave pública (hex), vinda das transações CADASTRO
     map<string, set<long long>> noncesUsados;  // conta -> nonces que já apareceram no ledger
+    vector<Avaliacao> avaliacoes;               // avaliações reconstruídas a partir das transações AVALIACAO
+    set<string> avaliacoesRegistradas;          // reserva + avaliador: impede avaliar duas vezes a mesma viagem
 };
 
 using Saldos = Estado;
@@ -149,7 +163,7 @@ bool cancelamentoTardio(long long antecedenciaSegundos);
 vector<string> idsDoItinerario(const string &detalhe);
 string calcularHashDoBloco(const Bloco &bloco);
 Bloco criarBlocoGenesis(); // Bloco 0, igual em todos os nós
-string sementeDaContaDeTeste(const string &conta);  // semente pública das chaves de passageiro1/passageiro2
+
 
 // Confere QUEM mandou a transação: a conta precisa ter chave cadastrada, o nonce não pode ter sido
 // usado e a assinatura precisa bater com a chave. (CADASTRO é assinada com a própria chave nova.)

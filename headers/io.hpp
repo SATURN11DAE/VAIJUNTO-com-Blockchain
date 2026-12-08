@@ -20,6 +20,21 @@ std::vector<Bloco> jsonParaCadeia(const std::string &texto);
 void salvarLedger();
 void carregarLedger();
 
+// Identidade criptográfica dos nós do consórcio.
+// A chave privada vem de VAIJUNTO_NO_PRIVADA; as cinco públicas, de config/chaves_nos.json.
+bool configurarAutenticacaoNos(std::string &erro);
+bool verificarAutenticacaoNo(const std::string &metodo, const std::string &caminho,
+                             const std::string &corpo, const std::string &idNo,
+                             const std::string &timestamp, const std::string &nonce,
+                             const std::string &assinatura, std::string &erro);
+std::string assinarRespostaNo(const std::string &metodo, const std::string &caminho,
+                              const std::string &idNo, const std::string &timestamp,
+                              const std::string &noncePedido, int status, const std::string &corpo);
+bool verificarRespostaNo(const std::string &metodo, const std::string &caminho,
+                         const std::string &idNoEsperado, const std::string &timestamp,
+                         const std::string &noncePedido, int status, const std::string &corpo,
+                         const std::string &assinatura, std::string &erro);
+
 // Cliente HTTP para falar com os outros nós.
 // Esconde a biblioteca httplib: quem usa só vê "alcancouNo / codigoStatus / corpo".
 // Toda requisição leva o cabeçalho X-Server-Id (quem está falando).

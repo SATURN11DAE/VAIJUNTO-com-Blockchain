@@ -569,11 +569,70 @@ bool iniciarServidor(int porta) {
     // ser grande para sobrar thread para o tráfego entre nós (prepare/commit) durante testes em massa.
     servidor.new_task_queue = [] { return new httplib::ThreadPool(128); };
 
+    // Toda a API do consorcio e exclusiva para nos autenticados por Ed25519.
+    // OPTIONS fica livre para permitir preflight CORS; nenhuma operacao real fica sem assinatura.
+    servidor.set_pre_routing_handler([](const httplib::Request &requisicao, httplib::Response &resposta) {
+        const string prefixo = "/" + prefixoConsorcio;
+        if (requisicao.path.rfind(prefixo + "/", 0) != 0) return httplib::Server::HandlerResponse::Unhandled;
+        if (requisicao.method == "OPTIONS") return httplib::Server::HandlerResponse::Unhandled;
+
+        // Rotas GET públicas: usadas pelo navegador para consultar informações.
+        if (requisicao.method == "GET") {
+            const string &caminho = requisicao.path;
+
+            if (caminho == prefixo + "/health" ||
+                caminho == prefixo + "/vivo" ||
+                caminho == prefixo + "/regras" ||
+                caminho == prefixo + "/chain" ||
+                caminho == prefixo + "/saldos" ||
+                caminho == prefixo + "/peers" ||
+                caminho == prefixo + "/trechos") {
+                return httplib::Server::HandlerResponse::Unhandled;
+            }
+        }
+
+        auto cabecalho = [&](const string &nome) {
+            return requisicao.has_header(nome) ? requisicao.get_header_value(nome) : "";
+        };
+
+        string erro;
+        bool autenticado = verificarAutenticacaoNo(
+            requisicao.method, requisicao.path, requisicao.body,
+            cabecalho("X-Server-Id"), cabecalho("X-Server-Timestamp"),
+            cabecalho("X-Server-Nonce"), cabecalho("X-Server-Signature"), erro);
+
+        if (!autenticado) {
+            logar("Requisicao rejeitada: " +
+                requisicao.method + " " + requisicao.path +
+                " | no=" + cabecalho("X-Server-Id") +
+                " | motivo=" + erro);
+            enviarJson(resposta, 401, {{"erro", "no nao autenticado"}, {"detalhe", erro}});
+            return httplib::Server::HandlerResponse::Handled;
+        }
+        return httplib::Server::HandlerResponse::Unhandled;
+    });
+
+    // O peer tambem autentica a resposta: o proponente nao aceita um voto HTTP
+    // sem assinatura do no consultado, vinculada ao nonce da requisicao.
+    servidor.set_post_routing_handler([](const httplib::Request &requisicao, httplib::Response &resposta) {
+        const string prefixo = "/" + prefixoConsorcio + "/";
+        if (requisicao.path.rfind(prefixo, 0) != 0 || requisicao.method == "OPTIONS") return;
+
+        const string idNo = to_string(meuId);
+        const string timestamp = to_string(static_cast<long long>(time(nullptr)));
+        const string noncePedido = requisicao.has_header("X-Server-Nonce")
+                                       ? requisicao.get_header_value("X-Server-Nonce") : "";
+        resposta.set_header("X-Server-Id", idNo);
+        resposta.set_header("X-Server-Response-Timestamp", timestamp);
+        resposta.set_header("X-Server-Response-Signature",
+                            assinarRespostaNo(requisicao.method, requisicao.path, idNo,
+                                              timestamp, noncePedido, resposta.status, resposta.body));
+    });
+
     servidor.set_default_headers({
-        {"X-Server-Id", meuNome},
         {"Access-Control-Allow-Origin", "*"},
         {"Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS"},
-        {"Access-Control-Allow-Headers", "Content-Type, X-Server-Id, X-Conta, X-Timestamp, X-Nonce, X-Assinatura"}
+        {"Access-Control-Allow-Headers", "Content-Type, X-Server-Id, X-Server-Timestamp, X-Server-Nonce, X-Server-Signature, X-Conta, X-Timestamp, X-Nonce, X-Assinatura"}
     });
 
     servidor.Options(R"(.*)", [](const httplib::Request &, httplib::Response &resposta) {

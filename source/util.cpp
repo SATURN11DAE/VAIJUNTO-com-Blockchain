@@ -73,13 +73,6 @@ string calcularHashDoBloco(const Bloco &bloco) {
     return sha256Hex(montarConteudoParaHash(bloco));
 }
 
-// Contas de teste do gênesis. A chave delas sai de uma semente PÚBLICA, só para os testes
-// (o terminal do cliente usa a mesma semente no comando "dar"). Em produção, o gênesis traria
-// apenas chaves públicas geradas fora do código.
-string sementeDaContaDeTeste(const string &conta) {
-    return "vaijunto-conta-de-teste:" + conta;
-}
-
 // Bloco 0: igual em todos os nós. (A assinatura Ed25519 é determinística, então o hash também é.)
 Bloco criarBlocoGenesis() {
     static const Bloco genesisPronto = [] {
@@ -89,19 +82,8 @@ Bloco criarBlocoGenesis() {
         genesis.hashAnterior = "0";
         genesis.proponente = "SCP";
 
-        // Emissão inicial para os testes terem saldo para transferir
-        genesis.txs = {
-            {"MINT", "SISTEMA", "passageiro1", 1000, "genesis", 0, ""},
-            {"MINT", "SISTEMA", "passageiro2", 1000, "genesis", 0, ""}
-        };
-
-        // Cadastro das chaves públicas das duas contas de teste
-        for (const string &conta : {string("passageiro1"), string("passageiro2")}) {
-            assinatura::ParDeChaves chaves = assinatura::parDeChavesDaSemente(sementeDaContaDeTeste(conta));
-            Transferencia cadastro{"CADASTRO", conta, "", 0, chaves.publica, 1, ""};
-            assinarTransacao(cadastro, chaves.privada);
-            genesis.txs.push_back(cadastro);
-        }
+        // O gênesis não cria contas nem distribui tokens. Cada conta recebe o bônus
+        // uma única vez, no próprio CADASTRO registrado na cadeia.
 
         genesis.hash = calcularHashDoBloco(genesis);
         return genesis;
@@ -171,7 +153,7 @@ bool conferirAutoria(const Transferencia &tx, Estado &estado, string &erro) {
 
 static bool ehOperacaoDeCarona(const string &tipo) {
     return tipo == "CARONA" || tipo == "RESERVA" || tipo == "CANCELAR_RESERVA" ||
-           tipo == "CANCELAR_CARONA" || tipo == "CONCLUIR_CARONA" ||
+           tipo == "CANCELAR_CARONA" || tipo == "CONCLUIR_CARONA" || tipo == "CONFIRMAR_VIAGEM" ||
            tipo == "RESERVA_ITINERARIO" || tipo == "CANCELAR_ITINERARIO";
 }
 
@@ -540,66 +522,164 @@ static bool cancelarItinerario(const Transferencia &tx, long long agora, Saldos 
     return true;
 }
 
-// Cancelar ou concluir encerra a carona e resolve TODAS as reservas ativas dela de uma vez
+// O motorista solicita a conclusão; o pagamento continua em custódia até cada passageiro confirmar.
 static bool encerrarCarona(const Transferencia &tx, bool concluida, long long agora, Saldos &estado, string &erro) {
     auto entradaCarona = estado.caronas.find(tx.destino);
     if (entradaCarona == estado.caronas.end() || entradaCarona->second.estado != "ABERTA") {
         erro = "Carona inexistente ou já encerrada: " + tx.destino;
         return false;
     }
-
     Carona &carona = entradaCarona->second;
     if (carona.motorista != tx.origem) {
         erro = "Só o motorista pode encerrar a carona";
         return false;
     }
+    if (concluida) {
+        if (agora < instanteDeChegada(carona)) {
+            erro = "A viagem ainda não chegou ao horário previsto de chegada";
+            return false;
+        }
+        bool temPassageiro = false;
+        for (auto &entrada : estado.reservas) {
+            Reserva &reserva = entrada.second;
+            if (reserva.carona == carona.id && reserva.estado == "ATIVA") {
+                reserva.estado = "AGUARDANDO_CONFIRMACAO";
+                temPassageiro = true;
+            }
+        }
+        carona.estado = temPassageiro ? "AGUARDANDO_CONFIRMACOES" : "CONCLUIDA";
+        carona.vagasLivres = 0;
+        return true;
+    }
 
-    // Os tokens só vão para o motorista depois de a viagem terminar (horário de chegada)
-    if (concluida && agora < instanteDeChegada(carona)) {
-        erro = "A viagem ainda não chegou ao horário previsto de chegada: só pode ser concluída depois dele";
+    set<string> itinerariosDesfeitos;
+    for (auto &entrada : estado.reservas) {
+        Reserva &reserva = entrada.second;
+        if (reserva.carona != carona.id || reserva.estado != "ATIVA") continue;
+        devolverReserva(reserva, estado);
+        if (!reserva.itinerario.empty()) itinerariosDesfeitos.insert(reserva.itinerario);
+    }
+    carona.estado = "CANCELADA";
+    carona.vagasLivres = 0;
+    carona.canceladaTardiamente = cancelamentoTardio(carona.saida - agora);
+    for (auto &entrada : estado.reservas) {
+        Reserva &reserva = entrada.second;
+        if (reserva.estado != "ATIVA" || !itinerariosDesfeitos.count(reserva.itinerario)) continue;
+        auto entradaOutra = estado.caronas.find(reserva.carona);
+        if (entradaOutra != estado.caronas.end() && entradaOutra->second.saida > agora) liberarReserva(reserva, estado);
+    }
+    return true;
+}
+
+static bool confirmarViagem(const Transferencia &tx, long long agora, Saldos &estado, string &erro) {
+    auto entradaReserva = estado.reservas.find(tx.destino);
+    if (entradaReserva == estado.reservas.end()) {
+        erro = "Reserva inexistente: " + tx.destino;
+        return false;
+    }
+    Reserva &reserva = entradaReserva->second;
+    if (reserva.passageiro != tx.origem) {
+        erro = "Só o passageiro da reserva pode confirmar a viagem";
+        return false;
+    }
+    if (reserva.estado != "AGUARDANDO_CONFIRMACAO") {
+        erro = "Esta reserva não está aguardando confirmação";
+        return false;
+    }
+    auto entradaCarona = estado.caronas.find(reserva.carona);
+    if (entradaCarona == estado.caronas.end() || entradaCarona->second.estado != "AGUARDANDO_CONFIRMACOES") {
+        erro = "A carona não está aguardando confirmações";
+        return false;
+    }
+    Carona &carona = entradaCarona->second;
+    if (agora < instanteDeChegada(carona)) {
+        erro = "A viagem ainda não chegou ao horário previsto de chegada";
+        return false;
+    }
+    if (reserva.valor > 0) estado[carona.motorista] += reserva.valor;
+    reserva.estado = "CONCLUIDA";
+    bool faltamConfirmacoes = false;
+    for (const auto &entrada : estado.reservas) {
+        if (entrada.second.carona == carona.id && entrada.second.estado == "AGUARDANDO_CONFIRMACAO") {
+            faltamConfirmacoes = true;
+            break;
+        }
+    }
+    if (!faltamConfirmacoes) carona.estado = "CONCLUIDA";
+    return true;
+}
+
+// A avaliação é vinculada a uma reserva concluída. O campo detalhe usa "idReserva|nota".
+static bool registrarAvaliacao(const Transferencia &tx, long long timestamp, Saldos &estado, string &erro) {
+    if (tx.valor != 0 || !nomeContaValido(tx.destino)) {
+        erro = "Avaliação inválida: valor deve ser zero e destino deve ser a conta avaliada";
         return false;
     }
 
-    set<string> itinerariosDesfeitos;   // itinerários que perdem um trecho porque o motorista cancelou
-
-    for (auto &entrada : estado.reservas) {
-        Reserva &reserva = entrada.second;
-        if (reserva.carona != carona.id || reserva.estado != "ATIVA") {
-            continue;
-        }
-
-        if (concluida) {
-            if (reserva.valor > 0) {
-                estado[carona.motorista] += reserva.valor;
-            }
-            reserva.estado = "CONCLUIDA";
-        } else {
-            devolverReserva(reserva, estado);
-            if (!reserva.itinerario.empty()) {
-                itinerariosDesfeitos.insert(reserva.itinerario);
-            }
-        }
+    size_t primeiroSeparador = tx.detalhe.find('|');
+    size_t segundoSeparador = primeiroSeparador == string::npos
+        ? string::npos : tx.detalhe.find('|', primeiroSeparador + 1);
+    if (primeiroSeparador == string::npos || primeiroSeparador == 0 ||
+        primeiroSeparador + 1 >= tx.detalhe.size()) {
+        erro = "Avaliação inválida: detalhe deve seguir o formato idReserva|nota|comentario";
+        return false;
     }
 
-    carona.estado = concluida ? "CONCLUIDA" : "CANCELADA";
-    carona.vagasLivres = 0;
-    if (!concluida) {
-        carona.canceladaTardiamente = cancelamentoTardio(carona.saida - agora);
+    string idReserva = tx.detalhe.substr(0, primeiroSeparador);
+    string textoNota = tx.detalhe.substr(primeiroSeparador + 1,
+        segundoSeparador == string::npos ? string::npos : segundoSeparador - primeiroSeparador - 1);
+    string comentario = segundoSeparador == string::npos ? "" : tx.detalhe.substr(segundoSeparador + 1);
+    long long nota = 0;
+    if (!nomeContaValido(idReserva) || !lerNumero(textoNota, nota) || nota < 1 || nota > 5 ||
+        comentario.size() > 80) {
+        erro = "Avaliação inválida: informe uma reserva válida, nota de 1 a 5 e comentário de até 80 caracteres";
+        return false;
     }
 
-    // Sem um dos trechos o itinerário não serve ao passageiro: os trechos que ainda estavam ativos
-    // também são desfeitos, e os tokens voltam. (Trechos já concluídos continuam pagos.)
-    for (auto &entrada : estado.reservas) {
-        Reserva &reserva = entrada.second;
-        if (reserva.estado != "ATIVA" || !itinerariosDesfeitos.count(reserva.itinerario)) {
-            continue;
-        }
-        // Trecho que já saiu não é desfeito (o passageiro já viajou nele)
-        auto entradaOutra = estado.caronas.find(reserva.carona);
-        if (entradaOutra != estado.caronas.end() && entradaOutra->second.saida > agora) {
-            liberarReserva(reserva, estado);
-        }
+    auto entradaReserva = estado.reservas.find(idReserva);
+    if (entradaReserva == estado.reservas.end() || entradaReserva->second.estado != "CONCLUIDA") {
+        erro = "Só é possível avaliar uma reserva cuja viagem foi concluída e confirmada";
+        return false;
     }
+
+    const Reserva &reserva = entradaReserva->second;
+    auto entradaCarona = estado.caronas.find(reserva.carona);
+    if (entradaCarona == estado.caronas.end()) {
+        erro = "Carona da reserva não encontrada";
+        return false;
+    }
+
+    string avaliado;
+    if (tx.origem == reserva.passageiro) {
+        avaliado = entradaCarona->second.motorista;
+    } else if (tx.origem == entradaCarona->second.motorista) {
+        avaliado = reserva.passageiro;
+    } else {
+        erro = "Apenas o passageiro ou o motorista dessa reserva podem avaliar";
+        return false;
+    }
+
+    if (tx.destino != avaliado || tx.origem == tx.destino) {
+        erro = "A avaliação deve ser destinada ao outro participante da viagem";
+        return false;
+    }
+
+    string chaveAvaliacao = idReserva + "|" + tx.origem;
+    if (estado.avaliacoesRegistradas.count(chaveAvaliacao)) {
+        erro = "Esta conta já avaliou essa reserva";
+        return false;
+    }
+
+    Avaliacao avaliacao;
+    avaliacao.reserva = idReserva;
+    avaliacao.carona = reserva.carona;
+    avaliacao.avaliador = tx.origem;
+    avaliacao.avaliado = tx.destino;
+    avaliacao.nota = static_cast<int>(nota);
+    avaliacao.comentario = comentario;
+    avaliacao.timestamp = timestamp;
+    estado.avaliacoes.push_back(avaliacao);
+    estado.avaliacoesRegistradas.insert(chaveAvaliacao);
     return true;
 }
 
@@ -629,12 +709,15 @@ static bool executarOperacaoDeCarona(const Transferencia &tx, const string &posi
     if (tx.tipo == "CANCELAR_ITINERARIO") {
         return cancelarItinerario(tx, agora, estado, erro);
     }
+    if (tx.tipo == "CONFIRMAR_VIAGEM") {
+        return confirmarViagem(tx, agora, estado, erro);
+    }
     return encerrarCarona(tx, tx.tipo == "CONCLUIR_CARONA", agora, estado, erro);
 }
 
 bool aplicarTransacoes(const vector<Transferencia> &txs, int indice, long long timestamp, Saldos &saldos,
                        string &erro, int primeiraPosicao) {
-    if (txs.empty()) {
+    if (txs.empty() && indice != 0) {
         erro = "Sem transações";
         return false;
     }
@@ -675,7 +758,17 @@ bool aplicarTransacoes(const vector<Transferencia> &txs, int indice, long long t
         // Cadastro de chave pública (já registrada em conferirAutoria)
         if (tx.tipo == "CADASTRO") {
             if (tx.valor != 0) {
-                erro = "Cadastro não move tokens";
+                erro = "Cadastro não pode informar valor de transferência";
+                return false;
+            }
+            // O bônus é emitido uma única vez: conferirAutoria rejeita contas já cadastradas.
+            saldosTemporarios[tx.origem] += bonusCadastroTokens;
+            continue;
+        }
+
+        // Avaliações são eventos especiais: precisam estar ligadas a uma reserva concluída.
+        if (tx.tipo == "AVALIACAO") {
+            if (!registrarAvaliacao(tx, timestamp, saldosTemporarios, erro)) {
                 return false;
             }
             continue;

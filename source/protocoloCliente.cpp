@@ -315,6 +315,38 @@ void registrarRotasCliente(httplib::Server &servidor) {
         enviarJson(resposta, 200, listaUsuarios);
     });
 
+    // Avaliações públicas de uma conta, com média calculada a partir do ledger.
+    servidor.Get(prefixo + "/usuarios/" + regexIdentificador + "/avaliacoes", [](const httplib::Request &requisicao, httplib::Response &resposta) {
+        Saldos estado;
+        string erro;
+        if (!lerEstado(estado, erro)) {
+            return enviarJson(resposta, 503, {{"erro", "minha cadeia esta invalida, aguarde"}});
+        }
+
+        string conta = requisicao.matches[1];
+        json lista = json::array();
+        long long soma = 0;
+        for (const auto &avaliacao : estado.avaliacoes) {
+            if (avaliacao.avaliado != conta) continue;
+            soma += avaliacao.nota;
+            lista.push_back({
+                {"reserva", avaliacao.reserva},
+                {"carona", avaliacao.carona},
+                {"avaliador", avaliacao.avaliador},
+                {"nota", avaliacao.nota},
+                {"comentario", avaliacao.comentario},
+                {"timestamp", avaliacao.timestamp}
+            });
+        }
+        double media = lista.empty() ? 0.0 : static_cast<double>(soma) / lista.size();
+        enviarJson(resposta, 200, {
+            {"conta", conta},
+            {"media", media},
+            {"total", lista.size()},
+            {"avaliacoes", lista}
+        });
+    });
+
     servidor.Get(prefixo + "/usuarios/" + regexIdentificador, [](const httplib::Request &requisicao, httplib::Response &resposta) {
         Saldos estado;
         string erro;
@@ -485,10 +517,17 @@ void registrarRotasCliente(httplib::Server &servidor) {
 
             json caronaJson = caronaParaJson(entrada.second);
             caronaJson["passageiros"] = json::array();
+            caronaJson["passageirosDetalhes"] = json::array();
             for (const auto &entradaReserva : estado.reservas) {
                 const Reserva &reserva = entradaReserva.second;
-                if (reserva.carona == entrada.first && reserva.estado == "ATIVA") {
+                if (reserva.carona != entrada.first) continue;
+                if (reserva.estado == "ATIVA" || reserva.estado == "AGUARDANDO_CONFIRMACAO") {
                     caronaJson["passageiros"].push_back(reserva.passageiro);
+                }
+                if (reserva.estado == "ATIVA" || reserva.estado == "AGUARDANDO_CONFIRMACAO" || reserva.estado == "CONCLUIDA") {
+                    caronaJson["passageirosDetalhes"].push_back({
+                        {"reserva", reserva.id}, {"passageiro", reserva.passageiro}, {"estado", reserva.estado}
+                    });
                 }
             }
             listaCaronas.push_back(caronaJson);
@@ -506,6 +545,13 @@ void registrarRotasCliente(httplib::Server &servidor) {
     // O motorista conclui a carona: os tokens guardados nas reservas vão para ele
     servidor.Post(prefixo + "/caronas/" + regexIdentificador + "/concluir", exigirAutenticacao([](const httplib::Request &requisicao, httplib::Response &resposta, const string &conta) {
         Transferencia transacao = criarOperacao(conta, "CONCLUIR_CARONA", requisicao.matches[1]);
+        if (!lerAutoria(requisicao, json(), transacao)) return negarAcesso(resposta, mensagemFaltaAutoria);
+        proporEResponder(resposta, transacao);
+    }));
+
+    // O passageiro confirma individualmente a conclusão da viagem.
+    servidor.Post(prefixo + "/passagens/" + regexIdentificador + "/confirmar", exigirAutenticacao([](const httplib::Request &requisicao, httplib::Response &resposta, const string &conta) {
+        Transferencia transacao = criarOperacao(conta, "CONFIRMAR_VIAGEM", requisicao.matches[1]);
         if (!lerAutoria(requisicao, json(), transacao)) return negarAcesso(resposta, mensagemFaltaAutoria);
         proporEResponder(resposta, transacao);
     }));
@@ -554,6 +600,62 @@ void registrarRotasCliente(httplib::Server &servidor) {
     servidor.Delete(prefixo + "/itinerarios/" + regexIdentificador, exigirAutenticacao([](const httplib::Request &requisicao, httplib::Response &resposta, const string &conta) {
         Transferencia transacao = criarOperacao(conta, "CANCELAR_ITINERARIO", requisicao.matches[1]);
         if (!lerAutoria(requisicao, json(), transacao)) return negarAcesso(resposta, mensagemFaltaAutoria);
+        proporEResponder(resposta, transacao);
+    }));
+
+    // Reservas concluídas que a conta ainda pode avaliar (como passageiro ou motorista).
+    servidor.Get(prefixo + "/avaliacoes/pendentes", exigirAutenticacao([](const httplib::Request &, httplib::Response &resposta, const string &conta) {
+        Saldos estado;
+        string erro;
+        if (!lerEstado(estado, erro)) {
+            return enviarJson(resposta, 503, {{"erro", "minha cadeia esta invalida, aguarde"}});
+        }
+
+        json lista = json::array();
+        for (const auto &entrada : estado.reservas) {
+            const Reserva &reserva = entrada.second;
+            if (reserva.estado != "CONCLUIDA" ||
+                estado.avaliacoesRegistradas.count(reserva.id + "|" + conta)) continue;
+
+            auto carona = estado.caronas.find(reserva.carona);
+            if (carona == estado.caronas.end()) continue;
+
+            string avaliado;
+            if (reserva.passageiro == conta) avaliado = carona->second.motorista;
+            else if (carona->second.motorista == conta) avaliado = reserva.passageiro;
+            else continue;
+
+            lista.push_back({
+                {"reserva", reserva.id},
+                {"carona", reserva.carona},
+                {"avaliado", avaliado},
+                {"de", carona->second.de},
+                {"para", carona->second.para},
+                {"saida", carona->second.saida}
+            });
+        }
+        enviarJson(resposta, 200, lista);
+    }));
+
+    // Registra uma avaliação assinada: {"reserva":"R...","avaliado":"conta","nota":1..5,"comentario":"..."}.
+    // O ledger confirma que a viagem foi concluída, que a conta participou e que ainda não avaliou.
+    servidor.Post(prefixo + "/avaliacoes", exigirAutenticacao([](const httplib::Request &requisicao, httplib::Response &resposta, const string &conta) {
+        Transferencia transacao;
+        try {
+            json corpoJson = json::parse(requisicao.body);
+            string reserva = corpoJson.at("reserva").get<string>();
+            string avaliado = corpoJson.at("avaliado").get<string>();
+            long long nota = corpoJson.at("nota").get<long long>();
+            string comentario = corpoJson.value("comentario", "");
+            if (!nomeContaValido(reserva) || !nomeContaValido(avaliado) || nota < 1 || nota > 5 || comentario.size() > 80) {
+                return enviarJson(resposta, 400, {{"erro", "Informe reserva válida, conta avaliada, nota de 1 a 5 e comentário de até 80 caracteres"}});
+            }
+            transacao = criarOperacao(conta, "AVALIACAO", avaliado,
+                                      reserva + "|" + to_string(nota) + "|" + comentario);
+            if (!lerAutoria(requisicao, corpoJson, transacao)) return negarAcesso(resposta, mensagemFaltaAutoria);
+        } catch (...) {
+            return enviarJson(resposta, 400, {{"erro", "JSON inválido. Ex: {\"reserva\":\"R2-0\",\"avaliado\":\"motorista\",\"nota\":5,\"nonce\":1,\"assinatura\":\"...\"}"}});
+        }
         proporEResponder(resposta, transacao);
     }));
 

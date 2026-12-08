@@ -6826,11 +6826,6 @@ inline bool Server::listen_internal() {
 }
 
 inline bool Server::routing(Request &req, Response &res, Stream &strm) {
-  if (pre_routing_handler_ &&
-      pre_routing_handler_(req, res) == HandlerResponse::Handled) {
-    return true;
-  }
-
   // File handler
   auto is_head_request = req.method == "HEAD";
   if ((req.method == "GET" || is_head_request) &&
@@ -6881,6 +6876,12 @@ inline bool Server::routing(Request &req, Response &res, Stream &strm) {
 
     // Read content into `req.body`
     if (!read_content(strm, req, res)) { return false; }
+  }
+
+  // Autentica depois de receber o corpo, mas antes de executar a rota normal.
+  if (pre_routing_handler_ &&
+      pre_routing_handler_(req, res) == HandlerResponse::Handled) {
+    return true;
   }
 
   // Regular handler

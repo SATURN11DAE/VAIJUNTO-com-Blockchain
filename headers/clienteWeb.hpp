@@ -642,6 +642,13 @@ inline const char *const CLIENTE_HTML = R"HTML(<!doctype html>
         display: none;
       }
 
+      .modal-fundo{position:fixed;inset:0;z-index:20;display:grid;place-items:center;padding:18px;background:rgba(0,0,0,.82)}
+      .modal-painel{width:min(560px,100%);max-height:min(82vh,720px);overflow-y:auto;padding:20px;background:#0b0d10;border:1px solid var(--line);box-shadow:0 18px 60px #000}
+      .modal-cab{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px}
+      .modal-cab h2{color:#fff;font-size:22px}
+      .modal-passageiro{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 0;border-top:1px solid #292d32}
+      .modal-passageiro .btn{width:auto;min-width:155px;margin:0;padding:0 12px;font-size:14px}
+      .nota-inline{color:var(--yel);white-space:nowrap;font-size:14px}
       /* ---------- 7. Responsivo / acessibilidade ---------- */
       @media (max-width: 820px) {
         #tela-app {
@@ -787,10 +794,16 @@ inline const char *const CLIENTE_HTML = R"HTML(<!doctype html>
           </div>
 
           <div class="aba" id="aba-avaliacoes" hidden>
-            <h2>Avaliar uma conta</h2>
+            <h2>Avaliar uma viagem concluída</h2>
             <label class="fld">
-              <span>Conta</span>
-              <input id="av-conta" maxlength="32" />
+              <span>Viagem disponível para avaliação</span>
+              <select id="av-reserva">
+                <option value="">Carregando viagens…</option>
+              </select>
+            </label>
+            <label class="fld">
+              <span>Conta avaliada</span>
+              <input id="av-conta" maxlength="32" readonly />
             </label>
             <label class="fld">
               <span>Nota (1 a 5)</span>
@@ -836,6 +849,12 @@ inline const char *const CLIENTE_HTML = R"HTML(<!doctype html>
       </div>
     </section>
 
+    <div id="modal-trecho" class="modal-fundo" hidden role="dialog" aria-modal="true" aria-labelledby="modal-titulo">
+      <section class="modal-painel">
+        <div class="modal-cab"><h2 id="modal-titulo">Detalhes do trecho</h2><button class="btn sm leve" id="fechar-modal">Fechar</button></div>
+        <div id="modal-detalhes"></div>
+      </section>
+    </div>
     <script src="/nacl.js"></script>
     <script>
       const $ = (id) => document.getElementById(id);
@@ -848,6 +867,7 @@ inline const char *const CLIENTE_HTML = R"HTML(<!doctype html>
       const TAMANHO_MINIMO_SENHA = 8;
 
       let sessao = null; // { conta, privada }  (privada = chave Ed25519 em hex, 128 caracteres)
+      let reservaPendenteParaSelecionar = '';
       let temporizadorAviso = null;
       let temporizadorSaldo = null;
 
@@ -928,15 +948,6 @@ inline const char *const CLIENTE_HTML = R"HTML(<!doctype html>
         return t;
       }
 
-      // Contas de teste do gênesis (passageiro1/passageiro2): a semente delas é pública de propósito,
-      // a mesma que o servidor usa em sementeDaContaDeTeste(). Entram sem senha de verdade.
-      const CHAVES_DE_TESTE = {
-        passageiro1:
-          'e03b5f396d8d3c60910e3941984626ad3e7ab0e79201d4a1dbd6fa28399ff13754e3107b991b129f33514fb3307027e3b228c6937305603357c26da0a13e4bb9',
-        passageiro2:
-          '69105f621d801882baed04e4ab2236673ff7f39571cce71a3b03feb8fd9cd8b20ff9212c17ef500a5c85bbc2c3bcb648e5c90bbb99fcc77d43fb321c75fd236d',
-      };
-
       // Em corpo/tx: 'tx' descreve a TRANSAÇÃO que o servidor vai montar a partir da requisição
       // ({tipo, destino, valor, detalhe}); ela é assinada aqui e a assinatura segue nos cabeçalhos.
       async function api(metodo, caminho, corpo, tx) {
@@ -1016,7 +1027,6 @@ inline const char *const CLIENTE_HTML = R"HTML(<!doctype html>
       // ---------- entrada ----------
       // Calcular a chave leva um instante (centenas de ms, mais em celular): deixa o aviso aparecer antes.
       async function chaveDaConta(conta, senha) {
-        if (CHAVES_DE_TESTE[conta]) return CHAVES_DE_TESTE[conta];
         aviso('Conferindo a senha…', 'espera', 0);
         await new Promise((resolver) => setTimeout(resolver, 30));
         return paraHex(parDeChavesDaSenha(conta, senha).secretKey);
@@ -1026,7 +1036,7 @@ inline const char *const CLIENTE_HTML = R"HTML(<!doctype html>
         const conta = $('login-conta').value.trim();
         const senha = $('login-senha').value;
         if (!NOME_VALIDO.test(conta)) return aviso('Use só letras, números, _ e - no nome da conta (até 32).', 'erro');
-        if (!senha && !CHAVES_DE_TESTE[conta]) return aviso('Digite a senha.', 'erro');
+        if (!senha) return aviso('Digite a senha.', 'erro');
 
         const botao = $('btn-entrar');
         botao.disabled = true;
@@ -1063,7 +1073,7 @@ inline const char *const CLIENTE_HTML = R"HTML(<!doctype html>
         const conta = $('login-conta').value.trim();
         const senha = $('login-senha').value;
         if (!NOME_VALIDO.test(conta)) return aviso('Use só letras, números, _ e - no nome da conta (até 32).', 'erro');
-        if (CHAVES_DE_TESTE[conta]) return aviso('O nome "' + conta + '" já está em uso. Escolha outro.', 'erro');
+
         if (senha.length < TAMANHO_MINIMO_SENHA)
           return aviso('A senha precisa ter pelo menos ' + TAMANHO_MINIMO_SENHA + ' caracteres.', 'erro');
 
@@ -1097,7 +1107,7 @@ inline const char *const CLIENTE_HTML = R"HTML(<!doctype html>
           });
           if (!r.ok) return aviso(mensagemErro(r.dados), 'erro', 9000);
           await entrar();
-          aviso('Conta criada! Lembre-se da senha: ela não pode ser recuperada.', 'ok', 10000);
+          aviso('Conta criada! Você recebeu 200 tokens de bônus. Guarde a senha: ela não pode ser recuperada.', 'ok', 10000);
         });
       }
 
@@ -1159,9 +1169,24 @@ inline const char *const CLIENTE_HTML = R"HTML(<!doctype html>
       function htmlTrecho(t) {
         return `<div class="trecho">
       <div class="rota">${esc(t.de)}<i>→</i>${esc(t.para)}</div>
-      <div class="meta">${dia(t.saida)} ${hora(t.partida)} às ${hora(t.chegada)} · ${esc(t.motorista)} · ${t.vagasLivres ?? t.vagas} vaga(s)</div>
+      <div class="meta">${dia(t.saida)} ${hora(t.partida)} às ${hora(t.chegada)} · ${esc(t.motorista)} <span class="nota-inline" data-nota-motorista="${esc(t.motorista)}">· nota carregando…</span> · ${t.vagasLivres ?? t.vagas} vaga(s)</div>
       <div class="val">${t.preco} tokens</div>
     </div>`;
+      }
+
+      const cacheNotas = new Map();
+      async function notaDaConta(conta) {
+        if (!cacheNotas.has(conta)) {
+          cacheNotas.set(conta, api('GET', '/api/cliente/usuarios/' + encodeURIComponent(conta) + '/avaliacoes')
+            .then((r) => r.ok ? r.dados : null).catch(() => null));
+        }
+        return cacheNotas.get(conta);
+      }
+      async function preencherNotasMotoristas(raiz) {
+        await Promise.all([...raiz.querySelectorAll('[data-nota-motorista]')].map(async (el) => {
+          const d = await notaDaConta(el.dataset.notaMotorista);
+          el.textContent = d && d.total ? '· ★ ' + Number(d.media).toFixed(1) + ' (' + d.total + ')' : '· sem avaliações';
+        }));
       }
 
       function htmlItinerario(it, i) {
@@ -1225,6 +1250,7 @@ inline const char *const CLIENTE_HTML = R"HTML(<!doctype html>
           ? `<h2>${r.dados.length} opção(ões) de ${esc(origem)} para ${esc(destino)}</h2>` +
             r.dados.map(htmlItinerario).join('')
           : `<p class="vazio">Nenhuma carona com vaga liga ${esc(origem)} a ${esc(destino)} agora. Veja as abertas abaixo ou ofereça uma.</p>`;
+        preencherNotasMotoristas(caixa);
       }
 
       async function reservar(indice, botao) {
@@ -1375,21 +1401,52 @@ inline const char *const CLIENTE_HTML = R"HTML(<!doctype html>
           <div class="preco">${c.preco} <small>tokens por vaga</small></div></div>
         <div class="meta dica">${dia(c.saida)} ${hora(c.partida)} às ${hora(c.chegada)} · ${c.vagasLivres} de ${c.vagas} vagas livres</div>
         <div>${c.passageiros.length ? 'Passageiros: ' + c.passageiros.map(esc).join(', ') : 'Sem passageiros por enquanto.'}</div>
+        <div class="acoes"><button class="btn leve" data-detalhes-carona="${esc(c.id)}">Detalhes do trecho</button></div>
         ${
           aberta
             ? `<div class="acoes">
-          <button class="btn forte" data-concluir="${esc(c.id)}">Concluir e receber${ganho ? ' ' + ganho + ' tokens' : ''}</button>
+          <button class="btn forte" data-concluir="${esc(c.id)}">Solicitar conclusão</button>
           <button class="btn perigo" data-cancelar-carona="${esc(c.id)}">Cancelar carona</button></div>`
-            : ''
+            : c.estado === 'AGUARDANDO_CONFIRMACOES'
+              ? '<p class="dica">Aguardando confirmação individual dos passageiros. Os pagamentos permanecem bloqueados.</p>'
+              : ''
         }
       </div>`;
           })
           .join('');
       }
 
+      async function abrirDetalhesTrecho(id) {
+        const r = await api('GET', '/api/cliente/caronas');
+        if (!r.ok) return aviso(mensagemErro(r.dados), 'erro');
+        const c = r.dados.find((x) => x.id === id);
+        if (!c) return aviso('Não foi possível localizar esse trecho.', 'erro');
+        const ps = c.passageirosDetalhes || [];
+        const [notas, pendentes] = await Promise.all([
+          Promise.all(ps.map((x) => notaDaConta(x.passageiro))),
+          api('GET', '/api/cliente/avaliacoes/pendentes'),
+        ]);
+        const disponiveis = new Map((pendentes.ok ? pendentes.dados : []).filter((x) => x.carona === id).map((x) => [x.reserva, x]));
+        $('modal-detalhes').innerHTML =
+          '<p class="dica">' + esc(c.de) + ' → ' + esc(c.para) + '</p>' +
+          '<p class="dica">' + dia(c.saida) + ' · ' + hora(c.partida) + ' às ' + hora(c.chegada) + ' · ' + c.preco + ' tokens por vaga</p>' +
+          '<h2>Passageiros neste trecho</h2>' +
+          (ps.length ? ps.map((x, i) => {
+            const n = notas[i];
+            const media = n && n.total ? '★ ' + Number(n.media).toFixed(1) + ' (' + n.total + ' avaliação(ões))' : 'Sem avaliações';
+            const pode = disponiveis.has(x.reserva);
+            return '<div class="modal-passageiro"><div><strong>' + esc(x.passageiro) + '</strong><div class="dica">' + media + '</div></div>' +
+              (pode ? '<button class="btn forte" data-avaliar="' + esc(x.passageiro) + '" data-avaliar-reserva="' + esc(x.reserva) + '">Avaliar passageiro</button>' : '<span class="dica">Avaliação indisponível</span>') +
+              '</div>';
+          }).join('') : '<p class="vazio">Nenhum passageiro reservado neste trecho.</p>');
+        $('modal-trecho').hidden = false;
+        $('fechar-modal').focus();
+      }
+      function fecharModalTrecho() { $('modal-trecho').hidden = true; }
+
       async function encerrarCarona(id, concluir, botao) {
         const pergunta = concluir
-          ? 'Concluir esta carona e receber os tokens guardados?'
+          ? 'Solicitar a conclusão? Cada passageiro precisará confirmar antes que sua parte seja liberada.'
           : 'Cancelar a carona? Os passageiros recebem os tokens de volta.';
         if (!confirm(pergunta)) return;
         await comEspera(botao, 'Processando…', async () => {
@@ -1400,11 +1457,22 @@ inline const char *const CLIENTE_HTML = R"HTML(<!doctype html>
               })
             : await api('DELETE', `/api/cliente/caronas/${id}`, undefined, { tipo: 'CANCELAR_CARONA', destino: id });
           aviso(
-            r.ok ? (concluir ? 'Carona concluída.' : 'Carona cancelada.') : mensagemErro(r.dados),
+            r.ok ? (concluir ? 'Solicitação registrada. Os passageiros precisam confirmar.' : 'Carona cancelada.') : mensagemErro(r.dados),
             r.ok ? 'ok' : 'erro',
           );
           atualizarSaldo();
           carregarMinhasCaronas();
+        });
+      }
+
+      async function confirmarViagem(id, botao) {
+        if (!confirm('Confirmar que você realizou esta viagem?')) return;
+        await comEspera(botao, 'Registrando confirmação…', async () => {
+          const dados = { tipo: 'CONFIRMAR_VIAGEM', destino: id };
+          const r = await api('POST', '/api/cliente/passagens/' + id + '/confirmar', undefined, dados);
+          aviso(r.ok ? 'Viagem confirmada. Pagamento liberado ao motorista.' : mensagemErro(r.dados), r.ok ? 'ok' : 'erro');
+          atualizarSaldo();
+          carregarPassagens();
         });
       }
 
@@ -1431,15 +1499,17 @@ inline const char *const CLIENTE_HTML = R"HTML(<!doctype html>
           <div class="preco">${p.valor} <small>tokens</small></div></div>
         <div class="dica">${[detalhe, retido].filter(Boolean).join(' · ')}</div>
         ${
-          p.estado === 'ATIVA'
-            ? `<div class="acoes">${
-                p.itinerario
-                  ? `<button class="btn perigo" data-cancelar-itinerario="${esc(p.itinerario)}">Cancelar itinerário inteiro</button>`
-                  : `<button class="btn perigo" data-cancelar-reserva="${esc(p.id)}">Cancelar reserva</button>`
-              }</div>`
-            : ''
+          p.estado === 'AGUARDANDO_CONFIRMACAO'
+            ? `<div class="acoes"><button class="btn forte" data-confirmar-viagem="${esc(p.id)}">Confirmar que viajei</button></div><p class="dica">O pagamento ao motorista só será liberado após sua confirmação.</p>`
+            : p.estado === 'ATIVA'
+              ? `<div class="acoes">${
+                  p.itinerario
+                    ? `<button class="btn perigo" data-cancelar-itinerario="${esc(p.itinerario)}">Cancelar itinerário inteiro</button>`
+                    : `<button class="btn perigo" data-cancelar-reserva="${esc(p.id)}">Cancelar reserva</button>`
+                }</div>`
+              : ''
         }
-        ${p.estado === 'CONCLUIDA' && c ? `<div class="acoes"><button class="btn leve" data-avaliar="${esc(c.motorista)}">Avaliar motorista</button></div>` : ''}
+        ${p.estado === 'CONCLUIDA' && c ? `<div class="acoes"><button class="btn leve" data-avaliar="${esc(c.motorista)}" data-avaliar-reserva="${esc(p.id)}">Avaliar Motorista</button></div>` : ''}
       </div>`;
           })
           .join('');
@@ -1574,10 +1644,11 @@ inline const char *const CLIENTE_HTML = R"HTML(<!doctype html>
       const estrelas = (n) => '★'.repeat(n) + '☆'.repeat(5 - n);
 
       function lerAvaliacao(m) {
-        const i = m.detalhe.indexOf('|');
-        const nota = parseInt(i < 0 ? m.detalhe : m.detalhe.slice(0, i), 10);
-        if (!(nota >= 1 && nota <= 5)) return null; // o ledger não confere a nota: ignora o que vier fora do formato
-        return { ...m, nota, comentario: i < 0 ? '' : m.detalhe.slice(i + 1) };
+        const partes = String(m.detalhe || '').split('|');
+        const reserva = partes.shift();
+        const nota = parseInt(partes.shift(), 10);
+        if (!reserva || !(nota >= 1 && nota <= 5)) return null;
+        return { ...m, reserva, nota, comentario: partes.join('|') };
       }
 
       function htmlAvaliacao(a, quem) {
@@ -1589,7 +1660,22 @@ inline const char *const CLIENTE_HTML = R"HTML(<!doctype html>
       }
 
       async function carregarAvaliacoes() {
-        const r = await api('GET', '/api/cliente/reservas');
+        const [r, pendentes] = await Promise.all([
+          api('GET', '/api/cliente/reservas'),
+          api('GET', '/api/cliente/avaliacoes/pendentes'),
+        ]);
+        const opcoes = pendentes.ok ? pendentes.dados : [];
+        $('av-reserva').innerHTML = '<option value="">Selecione uma viagem concluída…</option>' +
+          opcoes.map((p) => `<option value="${esc(p.reserva)}" data-avaliado="${esc(p.avaliado)}">${esc(p.de)} → ${esc(p.para)} · ${esc(p.avaliado)} · ${esc(p.reserva)}</option>`).join('');
+        if (reservaPendenteParaSelecionar) {
+          $('av-reserva').value = reservaPendenteParaSelecionar;
+          reservaPendenteParaSelecionar = '';
+        }
+        $('av-reserva').onchange = () => {
+          const opcao = $('av-reserva').selectedOptions[0];
+          $('av-conta').value = opcao ? opcao.dataset.avaliado || '' : '';
+        };
+        $('av-reserva').dispatchEvent(new Event('change'));
         if (!r.ok) {
           $('avaliacoes-recebidas').innerHTML = `<p class="vazio">${esc(mensagemErro(r.dados))}</p>`;
           return;
@@ -1616,23 +1702,25 @@ inline const char *const CLIENTE_HTML = R"HTML(<!doctype html>
       }
 
       async function enviarAvaliacao() {
+        const reserva = $('av-reserva').value;
         const destino = $('av-conta').value.trim();
         const nota = parseInt($('av-nota').value, 10);
         const comentario = $('av-comentario').value.trim();
-        if (!NOME_VALIDO.test(destino)) return aviso('Informe o nome da conta que você quer avaliar.', 'erro');
-        if (destino === sessao.conta) return aviso('Você não pode avaliar a si mesmo.', 'erro');
+        if (!reserva) return aviso('Selecione uma viagem concluída que ainda esteja disponível para avaliação.', 'erro');
+        if (!NOME_VALIDO.test(destino) || destino === sessao.conta) return aviso('Conta avaliada inválida.', 'erro');
         if (!(nota >= 1 && nota <= 5)) return aviso('A nota precisa ser um número de 1 a 5.', 'erro');
-
-        const existe = await api('GET', '/api/cliente/usuarios/' + destino);
-        if (existe.status !== 200) return aviso('Não encontrei a conta "' + destino + '".', 'erro');
+        if (comentario.length > 80) return aviso('O comentário pode ter até 80 caracteres.', 'erro');
 
         await comEspera($('btn-avaliar'), 'Enviando a avaliação…', async () => {
-          const dados = { tipo: 'AVALIACAO', destino, valor: 0, detalhe: `${nota}|${comentario}` };
-          const r = await api('POST', '/api/cliente/reservas', dados, dados);
+          const tx = { tipo: 'AVALIACAO', destino, valor: 0, detalhe: `${reserva}|${nota}|${comentario}` };
+          const corpo = { reserva, avaliado: destino, nota, comentario };
+          const r = await api('POST', '/api/cliente/avaliacoes', corpo, tx);
           aviso(r.ok ? 'Avaliação enviada.' : mensagemErro(r.dados), r.ok ? 'ok' : 'erro');
           if (r.ok) {
             $('av-comentario').value = '';
             $('av-nota').value = '5';
+            $('av-reserva').value = '';
+            $('av-conta').value = '';
             carregarAvaliacoes();
           }
         });
@@ -1964,6 +2052,9 @@ inline const char *const CLIENTE_HTML = R"HTML(<!doctype html>
       desenharReino(0);
 
       // ---------- eventos ----------
+      $('fechar-modal').onclick = fecharModalTrecho;
+      $('modal-trecho').addEventListener('click', (e) => { if (e.target === $('modal-trecho')) fecharModalTrecho(); });
+      document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('modal-trecho').hidden) fecharModalTrecho(); });
       $('btn-entrar').onclick = entrar;
       $('btn-criar').onclick = criarConta;
       $('login-senha').onkeydown = $('login-conta').onkeydown = (e) => {
@@ -1996,13 +2087,16 @@ inline const char *const CLIENTE_HTML = R"HTML(<!doctype html>
         const botao = e.target.closest('button');
         if (!botao) return;
         if (botao.dataset.reservar !== undefined) reservar(+botao.dataset.reservar, botao);
+        else if (botao.dataset.detalhesCarona) abrirDetalhesTrecho(botao.dataset.detalhesCarona);
         else if (botao.dataset.concluir) encerrarCarona(botao.dataset.concluir, true, botao);
         else if (botao.dataset.cancelarCarona) encerrarCarona(botao.dataset.cancelarCarona, false, botao);
         else if (botao.dataset.cancelarReserva) cancelarReserva(botao.dataset.cancelarReserva, botao);
+        else if (botao.dataset.confirmarViagem) confirmarViagem(botao.dataset.confirmarViagem, botao);
         else if (botao.dataset.cancelarItinerario) cancelarItinerario(botao.dataset.cancelarItinerario, botao);
         else if (botao.dataset.avaliar) {
+          if (!$('modal-trecho').hidden) fecharModalTrecho();
+          reservaPendenteParaSelecionar = botao.dataset.avaliarReserva || '';
           abrirAba('avaliacoes');
-          $('av-conta').value = botao.dataset.avaliar;
           $('av-nota').focus();
         }
       });
