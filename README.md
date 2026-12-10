@@ -69,8 +69,6 @@ sudo apt install build-essential
 make clean && make
 ```
 
-> **[PREENCHER]** Confirme os alvos do seu `Makefile`. O esperado é gerar dois binários:
-
 | Binário | Função |
 |---|---|
 | `vaijunto_no` | um nó do consórcio (uma empresa) |
