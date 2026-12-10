@@ -9,8 +9,7 @@
  *   criar <nome>    pede a senha, deriva a chave e registra a chave PÚBLICA no ledger
  *   usuario <nome>  pede a senha e confere com a chave pública que está no ledger
  * A chave privada é derivada da senha neste programa (igual ao site) e nunca é enviada ao nó:
- * o nó só recebe as assinaturas. passageiro1 e passageiro2 (contas de teste do gênesis) entram
- * com qualquer senha (a chave delas é pública).
+ * o nó só recebe as assinaturas.
  */
 #include <cstdio>
 #include <ctime>
@@ -53,10 +52,7 @@ static map<string, string> chavesPrivadas;
 
 constexpr size_t tamanhoMinimoSenha = 8;   // igual ao do site
 
-static bool ehContaDeTeste(const string &conta) { return conta == "passageiro1" || conta == "passageiro2"; }
-
 static string chavePrivadaDaConta(const string &conta, const string &senha) {
-    if (ehContaDeTeste(conta)) return assinatura::parDeChavesDaSemente(sementeDaContaDeTeste(conta)).privada;
     return assinatura::parDeChavesDaSenha(conta, senha).privada;
 }
 
@@ -70,6 +66,7 @@ static bool transacaoDaEscrita(const string &metodo, const string &caminho, cons
     string rota = semConsulta(caminho);
     const string caronas = "/api/cliente/caronas", reservas = "/api/cliente/reservas";
     const string itinerarios = "/api/cliente/itinerarios";
+    const string passagens = "/api/cliente/passagens";
     tx = Transferencia();
     tx.origem = conta;
 
@@ -117,6 +114,15 @@ static bool transacaoDaEscrita(const string &metodo, const string &caminho, cons
         tx.tipo = "CANCELAR_ITINERARIO";
         tx.destino = rota.substr(itinerarios.size() + 1);
         return true;
+    }
+    if (metodo == "POST" && rota.rfind(passagens + "/", 0) == 0) {
+        const string sufixoConfirmar = "/confirmar";
+        if (rota.size() > passagens.size() + 1 + sufixoConfirmar.size() &&
+            rota.compare(rota.size() - sufixoConfirmar.size(), sufixoConfirmar.size(), sufixoConfirmar) == 0) {
+            tx.tipo = "CONFIRMAR_VIAGEM";
+            tx.destino = rota.substr(passagens.size() + 1, rota.size() - passagens.size() - 1 - sufixoConfirmar.size());
+            return true;
+        }
     }
     const string sufixoConcluir = "/concluir";
     if (metodo == "POST" && rota.rfind(caronas + "/", 0) == 0 && rota.size() > caronas.size() + 1 + sufixoConcluir.size() &&
@@ -260,11 +266,12 @@ static string restoDaLinha(istringstream &argumentos) {
 static void mostrarAjuda() {
     cout << "Comandos do terminal de teste:\n"
          << "  criar <nome>                    cria a conta (pede a senha; a chave sai da senha e nunca vai ao no)\n"
-         << "  usuario <nome>                  entra numa conta (pede a senha; teste: passageiro1/2, qualquer senha)\n"
+         << "  usuario <nome>                  entra numa conta (pede a senha)\n"
          << "  eu                              saldo e servidor da conta atual\n"
-         << "  dar <conta> <valor>             da tokens a uma conta (sai de passageiro1/passageiro2)\n"
          << "  pagar <destino> <valor> [obs]   transferencia da conta atual\n"
-         << "  evento <tipo> <destino|-> [obs] registro sem tokens (AVALIACAO, RESERVA...)\n"
+         << "  evento <tipo> <destino|-> [obs] registro generico sem tokens\n"
+         << "  avaliar <id reserva> <conta> <nota> avalia o outro participante (1 a 5)\n"
+         << "  avaliacoes <conta>                consulta a reputacao de uma conta\n"
          << "  carona <de> <para> <vagas> <preco> <partida> <chegada> [AAAA-MM-DD]   oferece uma carona\n"
          << "                                   (horarios em HHMM; a data e hoje se omitida; fuso do consorcio UTC-3)\n"
          << "  caronas                         caronas oferecidas pela conta atual\n"
@@ -275,7 +282,8 @@ static void mostrarAjuda() {
          << "  passagens                       reservas da conta atual\n"
          << "  cancelar-reserva <id>           passageiro cancela e recebe os tokens de volta\n"
          << "  cancelar-carona <id>            motorista cancela e devolve os tokens a todos\n"
-         << "  concluir <id da carona>         motorista conclui e recebe os tokens guardados\n"
+         << "  concluir <id da carona>         motorista solicita a conclusão\n"
+         << "  confirmar <id da reserva>       passageiro confirma e libera o pagamento\n"
          << "  historico                       transacoes da conta atual\n"
          << "  saldos                          saldo de todas as contas (segundo o no atual)\n"
          << "  cadeia                          blocos do no atual\n"
@@ -374,43 +382,6 @@ static void enviarTransacao(const string &conta, const string &tipo, const strin
     mostrar(chamarNoAtual("POST", "/api/cliente/reservas", corpoJson.dump(), conta), imprimir);
 }
 
-static void comandoDar(istringstream &argumentos) {
-    string destino;
-    long long valor = 0;
-    argumentos >> destino;
-    if (!nomeContaValido(destino) || !lerValor(argumentos, valor) || valor == 0) {
-        cout << "Uso: dar <conta> <valor>\n";
-        return;
-    }
-
-    // Só o gênesis cria tokens (passageiro1 e passageiro2 começam com 1000).
-    // Então "dar" é uma transferência normal a partir de uma dessas duas contas.
-    for (const string &doador : {string("passageiro1"), string("passageiro2")}) {
-        if (doador == destino) continue;
-
-        long long saldoDoDoador = 0;
-        if (!chavesPrivadas.count(doador) && !fazerLogin(doador, "", saldoDoDoador, false)) {
-            cout << doador << " nao conseguiu entrar neste no\n";
-            continue;
-        }
-
-        json corpoJson = {{"tipo", "TRANSFERENCIA"}, {"destino", destino}, {"valor", valor}, {"detalhe", "faucet"}};
-        Resposta resposta = chamarNoAtual("POST", "/api/cliente/reservas", corpoJson.dump(), doador);
-
-        if (!resposta.alcancouNo) {
-            mostrar(resposta);
-            return;
-        }
-        if (resposta.codigoStatus == 200) {
-            cout << doador << " -> " << destino << ": " << valor << " tokens (bloco confirmado)\n";
-            return;
-        }
-        cout << doador << " nao conseguiu (HTTP " << resposta.codigoStatus << "): "
-             << json::parse(resposta.corpo, nullptr, false).value("erro", "?") << "\n";
-    }
-    cout << "Nenhum doador conseguiu. Veja 'nos' e 'saldos'.\n";
-}
-
 static void comandoPagar(istringstream &argumentos) {
     if (!exigirConta()) return;
     string destino;
@@ -432,6 +403,28 @@ static void comandoEvento(istringstream &argumentos) {
         return;
     }
     enviarTransacao(contaAtual, tipo, destino == "-" ? "" : destino, 0, restoDaLinha(argumentos));
+}
+
+static void comandoAvaliar(istringstream &argumentos) {
+    if (!exigirConta()) return;
+    string reserva, avaliado;
+    long long nota = 0;
+    argumentos >> reserva >> avaliado;
+    if (reserva.empty() || !nomeContaValido(avaliado) || !lerValor(argumentos, nota) || nota < 1 || nota > 5) {
+        cout << "Uso: avaliar <id reserva> <conta avaliada> <nota de 1 a 5>\n";
+        return;
+    }
+    enviarTransacao(contaAtual, "AVALIACAO", avaliado, 0, reserva + "|" + to_string(nota));
+}
+
+static void comandoAvaliacoes(istringstream &argumentos) {
+    string conta;
+    argumentos >> conta;
+    if (!nomeContaValido(conta)) {
+        cout << "Uso: avaliacoes <conta>\n";
+        return;
+    }
+    mostrar(chamarNoAtual("GET", "/api/cliente/usuarios/" + conta + "/avaliacoes"));
 }
 
 // "dd/mm" de um instante em segundos Unix, no fuso do consórcio ("" se não houver)
@@ -687,9 +680,10 @@ int main(int argc, char **argv) {
         else if (comando == "criar") comandoCriar(argumentos);
         else if (comando == "usuario") comandoUsuario(argumentos);
         else if (comando == "eu") comandoEu();
-        else if (comando == "dar") comandoDar(argumentos);
         else if (comando == "pagar") comandoPagar(argumentos);
         else if (comando == "evento") comandoEvento(argumentos);
+        else if (comando == "avaliar") comandoAvaliar(argumentos);
+        else if (comando == "avaliacoes") comandoAvaliacoes(argumentos);
         else if (comando == "carona") comandoCarona(argumentos);
         else if (comando == "caronas") comandoCaronas();
         else if (comando == "buscar") comandoBuscar(argumentos);
@@ -704,6 +698,8 @@ int main(int argc, char **argv) {
             comandoSobreId(argumentos, "DELETE", "/api/cliente/itinerarios/", "", "cancelar-itinerario <id do itinerario>");
         else if (comando == "concluir")
             comandoSobreId(argumentos, "POST", "/api/cliente/caronas/", "/concluir", "concluir <id da carona>");
+        else if (comando == "confirmar")
+            comandoSobreId(argumentos, "POST", "/api/cliente/passagens/", "/confirmar", "confirmar <id da reserva>");
         else if (comando == "historico") comandoHistorico();
         else if (comando == "saldos") comandoSaldos();
         else if (comando == "cadeia") comandoCadeia();
