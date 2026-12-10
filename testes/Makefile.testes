@@ -1,0 +1,35 @@
+# Testes do VaiJunto. Rodar a partir da RAIZ do projeto (onde fica o Makefile principal):
+#
+#   make -f testes/Makefile.testes            -> roda os dois
+#   make -f testes/Makefile.testes unidade    -> regras do ledger (rapido, sem rede)
+#   make -f testes/Makefile.testes rede       -> sobe 5 nos reais em 127.0.0.1:18081-18085
+#
+# O teste de rede usa o ./vaijunto_no compilado pelo Makefile principal.
+
+CXX      := g++
+CXXFLAGS := -std=c++17 -O2 -Wall -Wextra -pthread -Iheaders -Ibibliotecas
+BUILD    := build
+CRYPTO   := $(BUILD)/tweetnacl.o
+
+all: unidade rede
+
+$(CRYPTO):
+	$(MAKE) $(CRYPTO)
+
+teste_ledger: testes/teste_ledger.cpp source/util.cpp source/assinatura.cpp headers/escolhaDeCadeia.hpp $(CRYPTO)
+	$(CXX) $(CXXFLAGS) testes/teste_ledger.cpp source/util.cpp source/assinatura.cpp $(CRYPTO) -o $@
+
+teste_rede: testes/teste_rede.cpp source/util.cpp source/io.cpp source/assinatura.cpp $(CRYPTO)
+	$(CXX) $(CXXFLAGS) testes/teste_rede.cpp source/util.cpp source/io.cpp source/assinatura.cpp $(CRYPTO) -o $@
+
+unidade: teste_ledger
+	./teste_ledger
+
+rede: teste_rede
+	$(MAKE) vaijunto_no
+	./teste_rede ./vaijunto_no
+
+clean:
+	rm -f teste_ledger teste_rede
+
+.PHONY: all unidade rede clean
