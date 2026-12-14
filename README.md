@@ -13,24 +13,29 @@ nenhuma empresa sozinha pode alterá-los.
 
 ## Sumário
 
-1. [Mapa do barema](#mapa-do-barema)
-2. [Requisitos e compilação](#requisitos-e-compilação)
-3. [Como rodar](#como-rodar)
-4. [Estrutura do projeto](#estrutura-do-projeto)
-5. [Arquitetura e plataforma](#1-arquitetura-e-plataforma)
-6. [Consenso e disponibilidade](#2-consenso-e-disponibilidade)
-7. [Imutabilidade e adulteração](#3-imutabilidade-e-adulteração)
-8. [Moeda digital e gasto duplo](#4-moeda-digital-e-gasto-duplo)
-9. [Pagamento do itinerário](#5-pagamento-do-itinerário)
-10. [Regras de cancelamento](#6-regras-de-cancelamento)
-11. [Reputação](#7-reputação)
-12. [Identidade e assinatura](#8-identidade-e-assinatura)
-13. [Auditoria](#9-auditoria)
-14. [Testes](#10-testes)
-15. [Emulação com Docker em vários computadores](#11-emulação-com-docker-em-vários-computadores)
-16. [API do cliente](#api-do-cliente)
-17. [API entre nós (consórcio)](#api-entre-nós-consórcio)
-18. [Referências](#referências)
+### Informações gerais
+- [Mapa do barema](#mapa-do-barema)
+- [Requisitos e compilação](#requisitos-e-compilação)
+- [Como rodar](#como-rodar)
+- [Estrutura do projeto](#estrutura-do-projeto)
+
+### Funcionamento do sistema
+1. [Arquitetura e plataforma](#1-arquitetura-e-plataforma)
+2. [Consenso e disponibilidade](#2-consenso-e-disponibilidade)
+3. [Imutabilidade e adulteração](#3-imutabilidade-e-adulteração)
+4. [Moeda digital e gasto duplo](#4-moeda-digital-e-gasto-duplo)
+5. [Pagamento do itinerário](#5-pagamento-do-itinerário)
+6. [Regras de cancelamento](#6-regras-de-cancelamento)
+7. [Reputação](#7-reputação)
+8. [Identidade e assinatura](#8-identidade-e-assinatura)
+9. [Auditoria](#9-auditoria)
+10. [Testes](#10-testes)
+11. [Emulação com Docker em vários computadores](#11-emulação-com-docker-em-vários-computadores)
+
+### Referência técnica
+- [API do cliente](#api-do-cliente)
+- [API entre nós (consórcio)](#api-entre-nós-consórcio)
+- [Referências](#referências)
 
 ---
 
@@ -54,7 +59,16 @@ nenhuma empresa sozinha pode alterá-los.
 
 ## Requisitos e compilação
 
-Dependências (incluídas no repositório, sem instalação):
+O projeto precisa de um ambiente Linux (por exemplo, Ubuntu ou WSL com Ubuntu), `make`, um compilador C++ com suporte a C++17 e `pthread`.
+
+No Ubuntu/WSL, instale as ferramentas de compilação:
+
+```bash
+sudo apt update
+sudo apt install build-essential
+```
+
+As bibliotecas utilizadas pelo projeto já estão incluídas no repositório:
 
 | Biblioteca | Uso |
 |---|---|
@@ -62,81 +76,96 @@ Dependências (incluídas no repositório, sem instalação):
 | [nlohmann/json](https://github.com/nlohmann/json) (`json.hpp`) | JSON |
 | [TweetNaCl](https://tweetnacl.cr.yp.to/) (`tweetnacl.c`) | Ed25519 no servidor; no navegador, `nacl.js` (TweetNaCl-js) |
 
-SHA-256 é implementação própria (`sha256.hpp`). Compilador com C++17 e `pthread`.
+O SHA-256 é uma implementação própria (`sha256.hpp`).
+
+Na raiz do projeto, compile os programas usando todos os núcleos disponíveis:
 
 ```bash
-sudo apt install build-essential
-make clean && make
+make -j$(nproc)
 ```
+
+Esse comando gera os executáveis necessários. Não é preciso executar `make clean` antes de uma compilação normal. Caso queira remover os arquivos compilados e recomeçar do zero, use `make clean` e depois compile novamente.
 
 | Binário | Função |
 |---|---|
-| `vaijunto_no` | um nó do consórcio (uma empresa) |
+| `vaijunto_no` | nó do consórcio |
 | `vaijunto_cli` | cliente de terminal para passageiros e motoristas |
 
 ## Como rodar
 
-### 1. Gerar a identidade de cada nó (uma vez)
+### 1. Compilar o projeto
 
-Cada nó tem um par Ed25519. A chave **privada** fica só com o operador do nó (variável de ambiente); as cinco **públicas**
-ficam num arquivo que todos os nós compartilham. É isso que torna a rede **permissionada**: nó sem chave listada não consegue falar com a rede.
-
-```bash
-./vaijunto_no --gerar-chave     # rode 5 vezes; imprime {"publica": "...", "privada": "..."}
-```
-
-`config/chaves_nos.json` (o mesmo em todos os nós):
-
-```json
-{ "0": "<publica do Eriador>", "1": "<publica do Rhovanion>", "2": "<publica do Rohan>",
-  "3": "<publica do Gondor>",  "4": "<publica do Mordor>" }
-```
-
-O nó recusa iniciar se `VAIJUNTO_NO_PRIVADA` não existir ou não corresponder à chave pública do seu id.
-O caminho do arquivo pode ser trocado com `VAIJUNTO_CHAVES_PUBLICAS`.
-
-### 2. Subir os cinco nós (uma máquina, cinco terminais)
-
-Os mesmos cinco endereços, **na mesma ordem**, em todos os nós:
+Na raiz do repositório, execute:
 
 ```bash
-export VAIJUNTO_NO_PRIVADA=<privada do nó 0>
-./vaijunto_no 0 127.0.0.1:8081 127.0.0.1:8082 127.0.0.1:8083 127.0.0.1:8084 127.0.0.1:8085
-
-# em outro terminal, com a privada do nó 1:
-./vaijunto_no 1 127.0.0.1:8081 127.0.0.1:8082 127.0.0.1:8083 127.0.0.1:8084 127.0.0.1:8085
-# ... e assim até o nó 4
+make -j$(nproc)
 ```
 
-| Id | Empresa | Porta (exemplo) |
-|---|---|---|
-| 0 | Eriador | 8081 |
-| 1 | Rhovanion | 8082 |
-| 2 | Rohan | 8083 |
-| 3 | Gondor | 8084 |
-| 4 | Mordor | 8085 |
+Aguarde a compilação terminar antes de iniciar o nó.
 
-Cada nó grava o ledger em `ledgers/ledger_<id>.json`. Ao iniciar, ele revalida o arquivo; se estiver inválido, recomeça do gênesis e se
-refaz pela maioria dos vizinhos.
+### 2. Iniciar um nó
 
-### 3. Interfaces
+Para iniciar o nó de uma das cinco empresas, execute:
 
-| Interface | Como abrir |
+```bash
+make executar ID=0
+```
+
+O parâmetro `ID` identifica qual nó será iniciado:
+
+| ID | Empresa |
+|---:|---|
+| `0` | Eriador |
+| `1` | Rhovanion |
+| `2` | Rohan |
+| `3` | Gondor |
+| `4` | Mordor |
+
+Portanto, para iniciar outra empresa, basta alterar o valor de `ID`. Por exemplo:
+
+```bash
+make executar ID=2
+```
+
+Cada computador/instância deve iniciar o nó com seu próprio ID. Não inicie duas instâncias com o mesmo ID na mesma rede. Para executar mais de um nó na mesma máquina, abra um terminal separado para cada instância e utilize IDs diferentes.
+
+As chaves dos nós utilizadas na execução são definidas na configuração do projeto/Makefile. Assim, **não é necessário gerar manualmente cinco pares de chaves nem configurar `VAIJUNTO_NO_PRIVADA` para seguir esse procedimento**.
+
+### 3. Acessar as interfaces
+
+Depois que o nó iniciar, as interfaces ficam disponíveis no endereço e na porta configurados para aquele nó:
+
+| Interface | Como acessar |
 |---|---|
-| **Painel da rede** (blocos, saldos, nós vivos, filtro por conta/tipo/hash) | `http://<host>:<porta>/` |
-| **Cliente web** (cadastro, busca, reserva, cancelamento, avaliação) | `http://<host>:<porta>/cliente` |
-| **Console do servidor** (só se a entrada for um terminal) | digite `ajuda` no terminal do nó |
-| **Cliente de terminal** | `./vaijunto_cli` (usa 127.0.0.1:8081 a 8085) ou `./vaijunto_cli <end0> ... <end4>` |
+| **Painel da rede** | `http://<host>:<porta>/` |
+| **Cliente web** | `http://<host>:<porta>/cliente` |
+| **Console do servidor** | utilize o terminal em que o nó foi iniciado e digite `ajuda` |
+| **Cliente de terminal** | execute `./vaijunto_cli` ou informe os endereços dos nós conforme a configuração da rede |
 
-Comandos do **console do servidor**: `estado`, `cadeia [n]`, `bloco <i>`, `saldos`, `usuarios`, `pendentes`, `requisicoes [n]`,
-`verbose on|off`, `peers`, `sincronizar`, `adulterar [i]`, `sair`.
+O painel permite acompanhar os blocos, saldos, nós ativos e a sincronização. O cliente web permite realizar cadastro, buscar caronas, reservar, cancelar e avaliar.
 
-Comandos do **cliente de terminal** (`ajuda` lista todos): `criar`, `usuario`, `eu`, `pagar`, `carona`, `caronas`, `buscar`, `reservar`,
-`reservar-itinerario`, `cancelar-reserva`, `cancelar-itinerario`, `cancelar-carona`, `concluir`, `confirmar`, `passagens`, `avaliar`,
-`avaliacoes`, `historico`, `saldos`, `cadeia`, `nos`, `usar <0-4>`.
+### 4. Comandos dos terminais
 
-> **Atenção:** `status`, `sincronizar` e `adulterar` do cliente de terminal chamam rotas `/api/consorcio` restritas a nós autenticados.
-> Como o cliente não tem chave de nó, elas respondem **401**. Para a demonstração, use `sincronizar` e `adulterar` no **console do servidor**.
+No **console do servidor**, os principais comandos são:
+
+```text
+estado
+cadeia [n]
+bloco <i>
+saldos
+usuarios
+pendentes
+requisicoes [n]
+verbose on|off
+peers
+sincronizar
+adulterar [i]
+sair
+```
+
+No **cliente de terminal**, digite `ajuda` para consultar os comandos disponíveis, incluindo cadastro, consulta de usuário, criação e busca de caronas, reservas, cancelamentos, confirmação de viagem, avaliações e histórico.
+
+> **Atenção:** comandos administrativos como `sincronizar` e `adulterar` devem ser executados no console do servidor. As rotas administrativas do consórcio exigem autenticação de nó e não podem ser chamadas pelo cliente comum.
 
 ---
 
@@ -161,7 +190,6 @@ naclWeb.hpp              TweetNaCl-js embutido, servido em /nacl.js
 stub_assinatura.cpp      stub de assinatura, só para testar as regras do ledger sem criptografia
 bibliotecas/             httplib.h, json.hpp, tweetnacl.c/.h
 testes/                  testes de unidade e de integração, com Makefile.testes
-config/chaves_nos.json   as cinco chaves públicas dos nós
 ledgers/                 ledger_<id>.json de cada nó (gerado em execução)
 imagens/                 imagens do painel e do cliente web (opcional)
 imgs/                  diagramas usados neste README (PNG)
@@ -183,7 +211,7 @@ A rede tem **exatamente cinco nós**, um por empresa do consórcio. O id (0 a 4)
 | 3 | Gondor | empresa Gondor |
 | 4 | Mordor | empresa Mordor |
 
-Todos rodam **o mesmo programa** (`vaijunto_no`), e o que muda é o id e a chave privada. Não há nó coordenador, líder fixo nem banco compartilhado:
+Todos rodam **o mesmo programa** (`vaijunto_no`), e o que muda é o ID selecionado e a identidade criptográfica configurada para aquele nó. Não há nó coordenador, líder fixo nem banco compartilhado:
 cada nó guarda sua cópia completa do ledger.
 
 ![Arquitetura: usuários, cinco nós permissionados com quórum 3/5 e API entre nós assinada](imgs/01_arquitetura.png)
@@ -205,7 +233,7 @@ Um usuário pode falar com qualquer nó. Como todos têm o mesmo ledger, a respo
 | Decisão | Escolha | Motivo |
 |---|---|---|
 | Plataforma | **implementação própria** (C++17, HTTP + JSON) | o problema pede entender e demonstrar consenso, hash encadeado e validação; frameworks escondem isso |
-| Tipo de rede | **permissionada** | os participantes são cinco empresas conhecidas; só nós com chave pública em `config/chaves_nos.json` participam |
+| Tipo de rede | **permissionada** | os participantes são cinco empresas conhecidas; a comunicação entre nós é autenticada pelas identidades configuradas no projeto |
 | Consenso | quórum 3/5 sobre blocos, no desenho prepare/commit/rollback | sem mineração: não há custo de energia nem tempo de bloco imprevisível |
 | Moeda | tokens emitidos pelo próprio ledger | o consórcio acorda as regras; não depende de cripto pública |
 
@@ -218,7 +246,7 @@ Uma rede **pública** exigiria prova de trabalho ou de participação para resis
 | Cadeia de blocos | `ledgers/ledger_<id>.json` em **cada** nó | cópia completa, gravada com arquivo temporário e `rename` (atômico) |
 | Saldos, caronas, reservas, chaves públicas, nonces, avaliações | **só em memória**, refeitos da cadeia | nada disso é gravado em disco: é sempre recalculado ao validar a cadeia |
 | Blocos pendentes (preparados e não confirmados) | memória | expiram em 10 s |
-| Chave privada do nó | variável de ambiente do operador | nunca vai ao ledger |
+| Chaves dos nós | definidas na configuração do projeto/Makefile | utilizadas para autenticar a comunicação entre nós |
 | Chave privada do usuário | **nunca chega ao servidor** | ver [Seção 8](#8-identidade-e-assinatura) |
 
 ---
@@ -512,8 +540,8 @@ e a assinatura confira com a chave pública **daquela conta**. O servidor que re
 |---|---|
 | Privada do usuário | **só no cliente**: na memória do terminal; no navegador, em `sessionStorage` (some ao fechar a aba). Nunca vai ao servidor |
 | Pública do usuário | no ledger (`CADASTRO`), visível a todos |
-| Privada do nó | variável de ambiente `VAIJUNTO_NO_PRIVADA` do operador |
-| Públicas dos nós | `config/chaves_nos.json` |
+| Chaves dos nós | configuração do projeto/Makefile |
+| Identidades dos nós | configuração do projeto/Makefile |
 
 O servidor **não guarda senha, não faz login e não tem como assinar por ninguém**. Não existe recuperação de senha.
 
@@ -619,11 +647,10 @@ Os testes automatizados não cobrem a retenção de 50% (menos de 2 h) nem a rec
 
 ## 11. Emulação com Docker em vários computadores
 
-> **[PREENCHER]** O repositório enviado não inclui `Dockerfile` nem `docker-compose.yml`. Abaixo está um **modelo** coerente com o código;
-> ajuste ao seu `Dockerfile` real, aos IPs do laboratório e aos nomes das máquinas.
+> **Observação:** esta seção descreve uma possibilidade de emulação com Docker e não substitui o procedimento de execução padrão apresentado em [Como rodar](#como-rodar).
+> O modelo abaixo precisa ser adaptado à configuração real de contêineres e aos IPs das máquinas antes de ser utilizado.
 
-Cada nó roda em **um contêiner no seu próprio computador**. O contêiner precisa de: o binário, `config/chaves_nos.json` (volume), a variável
-`VAIJUNTO_NO_PRIVADA` do seu nó e um volume para `ledgers/`. Para usar o console do servidor, o contêiner precisa de **terminal** (`stdin_open` e `tty`).
+Cada nó roda em **um contêiner no seu próprio computador**. O contêiner precisa do binário, da configuração de rede correspondente ao ID do nó e de um volume para `ledgers/`. Para usar o console do servidor, o contêiner precisa de **terminal** (`stdin_open` e `tty`). O exemplo é ilustrativo: adapte a inicialização e o fornecimento das identidades à configuração atual do Makefile.
 
 ```yaml
 # docker-compose.yml (modelo) - na máquina do nó 2 (Rohan), por exemplo
@@ -634,10 +661,7 @@ services:
     stdin_open: true     # permite "docker attach" e o console do servidor
     tty: true
     ports: ["8083:8083"]
-    environment:
-      VAIJUNTO_NO_PRIVADA: ${VAIJUNTO_NO_PRIVADA}
     volumes:
-      - ./config:/app/config:ro
       - ./ledgers:/app/ledgers
     command: ["./vaijunto_no", "2",
               "192.168.0.10:8081", "192.168.0.20:8082", "192.168.0.30:8083",
@@ -650,8 +674,8 @@ hostname -I
 sudo ufw allow 8081/tcp          # a porta do nó dessa máquina
 timedatectl status               # relógio sincronizado (blocos com timestamp fora de 60 s são recusados)
 
-# 2. em cada computador, suba o seu nó com a SUA chave privada
-VAIJUNTO_NO_PRIVADA=<privada do nó> docker compose up --build -d
+# 2. em cada computador, inicie o contêiner configurado para o ID daquele nó
+docker compose up --build -d
 
 # 3. confira os vizinhos
 curl 192.168.0.20:8082/api/consorcio/vivo
